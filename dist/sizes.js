@@ -3,8 +3,10 @@ export async function unpackedSize(name, version, fetchImpl = fetch, registry = 
     const url = `${registry.replace(/\/+$/, "")}/${name.startsWith("@") ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name)}/${encodeURIComponent(version)}`;
     try {
         const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
-        if (!res.ok)
+        if (!res.ok) {
+            await res.body?.cancel().catch(() => { });
             return undefined;
+        }
         const body = (await res.json());
         return typeof body.dist?.unpackedSize === "number" ? body.dist.unpackedSize : undefined;
     }
@@ -18,7 +20,7 @@ export async function unpackedSize(name, version, fetchImpl = fetch, registry = 
  */
 export async function addSizes(changes, options = {}) {
     const limit = options.limit ?? 150;
-    const concurrency = options.concurrency ?? 8;
+    const concurrency = Math.max(1, Math.floor(options.concurrency ?? 8));
     const cache = new Map();
     const size = (name, version) => {
         if (version === undefined)

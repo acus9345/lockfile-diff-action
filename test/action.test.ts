@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { classify, diffInstalled, directDependencies } from "../dist/diff.js";
-import { compareVersions, parseLockfile, type LockfileKind } from "../dist/lockfiles.js";
+import { compareVersions, lockfileKind, parseLockfile, type LockfileKind } from "../dist/lockfiles.js";
 import { COMMENT_MARKER, run } from "../dist/main.js";
 import { renderLockfile } from "../dist/render.js";
 import { addSizes, formatBytes } from "../dist/sizes.js";
@@ -46,8 +46,51 @@ describe("parseLockfile", () => {
     assert.deepEqual(Object.fromEntries(parseLockfile("pnpm", text)), { "react-dom": ["18.2.0"], "@scope/pkg": ["1.0.0"] });
   });
 
+  it("reads pnpm 5 keys with peer suffixes and comments inside packages", () => {
+    const text = [
+      "lockfileVersion: 5.4",
+      "packages:",
+      "  /react-dom/17.0.2_react@17.0.2:",
+      "    resolution: {}",
+      "# top-level comment inside packages",
+      "  /@babel/core/7.12.10_@babel+core@7.12.10:",
+      "    resolution: {}",
+      "  /ms/2.1.2: # trailing comment",
+      "    resolution: {}",
+    ].join("\n");
+    assert.deepEqual(Object.fromEntries(parseLockfile("pnpm", text)), {
+      "@babel/core": ["7.12.10"],
+      ms: ["2.1.2"],
+      "react-dom": ["17.0.2"],
+    });
+  });
+
+  it("reads bun.lock with JSONC comments and comma-brace strings", () => {
+    const text = [
+      "{",
+      "  // line comment",
+      '  "lockfileVersion": 1,',
+      "  /* block comment */",
+      '  "packages": {',
+      '    "ms": ["ms@2.1.3", "", { "note": "a,}" }, "sha512-x",],',
+      "  },",
+      "}",
+    ].join("\n");
+    assert.deepEqual(Object.fromEntries(parseLockfile("bun", text)), { ms: ["2.1.3"] });
+  });
+
+  it("recognizes lockfileKind with both POSIX and Windows separators", () => {
+    assert.equal(lockfileKind("app/package-lock.json"), "npm");
+    assert.equal(lockfileKind("app\\pnpm-lock.yaml"), "pnpm");
+  });
+
   it("orders versions semantically", () => {
-    assert.deepEqual(["1.10.0", "1.2.0", "1.2.0-beta.1", "1.2.0-beta.10", "1.2.0-beta.2"].sort(compareVersions), ["1.2.0-beta.1", "1.2.0-beta.2", "1.2.0-beta.10", "1.2.0", "1.10.0"]);
+    assert.deepEqual(
+      ["1.10.0", "1.2.0", "1.2.0-beta.1", "1.2.0-beta.10", "1.2.0-beta.2", "1.0.0-2a", "1.0.0-10", "1.0.0-alpha", "1.0.0-BETA"].sort(compareVersions),
+      ["1.0.0-10", "1.0.0-2a", "1.0.0-BETA", "1.0.0-alpha", "1.2.0-beta.1", "1.2.0-beta.2", "1.2.0-beta.10", "1.2.0", "1.10.0"],
+    );
+    assert.equal(classify("1.0.0-10", "1.0.0-2a"), "prerelease");
+    assert.equal(classify("1.0.0-BETA", "1.0.0-alpha"), "prerelease");
   });
 });
 
@@ -178,5 +221,58 @@ describe("run", () => {
     assert.match(logs.at(-1)!, /::error::1 direct dependency matched fail-on \(added\): debug \(added\)/);
     assert.equal(await run(env({ GITHUB_EVENT_NAME: "push" }).env, { fetch: github(files).fetchImpl, log: () => {} }), 0);
     assert.equal(await run(env({ "INPUT_FAIL-ON": "huge" }).env, { fetch: github(files).fetchImpl, log: () => {} }), 1);
+  });
+
+  it("uses previous_filename directory for base package.json on renamed lockfiles and clamps negative max-rows", async () => {
+    const renameFiles = {
+      mergebase: {
+        "old-dir/package-lock.json": fixture("base.package-lock.json"),
+        "old-dir/package.json": fixture("base.package.json"),
+      },
+      headsha: {
+        "new-dir/package-lock.json": fixture("head.package-lock.json"),
+        "new-dir/package.json": fixture("head.package.json"),
+      },
+    };
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      const method = init?.method ?? "GET";
+      calls.push({ method, url: u, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+      if (u.includes("/compare/")) return Response.json({ merge_base_commit: { sha: "mergebase" } });
+      if (u.includes("/pulls/7/files")) {
+        return Response.json([
+          { filename: "new-dir/package-lock.json", previous_filename: "old-dir/package-lock.json", status: "renamed" },
+        ]);
+      }
+      const content = /\/contents\/(.+)\?ref=(\w+)/.exec(u);
+      if (content) {
+        const text = renameFiles[content[2] as keyof typeof renameFiles]?.[decodeURIComponent(content[1]!) as never];
+        return text === undefined ? new Response("", { status: 404 }) : new Response(text);
+      }
+      if (u.includes("/issues/7/comments") && method === "GET") return Response.json([]);
+      if (method === "POST") return Response.json({ id: 1 });
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch;
+
+    const e = env({ "INPUT_MAX-ROWS": "-5", INPUT_SIZES: "false" });
+    assert.equal(await run(e.env, { fetch: fetchImpl, log: () => {} }), 0);
+    const post = calls.find((c) => c.method === "POST")!;
+    const body = (post.body as { body: string }).body;
+    // @types/ms was only in old-dir/package.json, so it must still be classified as direct (bolded).
+    assert.match(body, /\|\s\[\*\*@types\/ms\*\*\]/);
+    assert.doesNotMatch(body, /more direct changes/);
+    assert.ok(calls.some((c) => c.url.includes("/contents/old-dir/package.json?ref=mergebase")));
+  });
+
+  it("handles concurrency <= 0 in addSizes", async () => {
+    const changes = diffInstalled(new Map([["ms", ["2.1.2"]]]), new Map([["ms", ["2.1.3"]]]), new Set(["ms"]));
+    await addSizes(changes, {
+      concurrency: 0,
+      fetchImpl: (async (url: string) => {
+        return new Response(JSON.stringify({ dist: { unpackedSize: url.endsWith("2.1.3") ? 1500 : 1000 } }));
+      }) as typeof fetch,
+    });
+    assert.equal(changes[0]?.sizeDelta, 500);
   });
 });

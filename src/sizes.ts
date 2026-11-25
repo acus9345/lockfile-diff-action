@@ -7,7 +7,10 @@ export async function unpackedSize(name: string, version: string, fetchImpl: Fet
   const url = `${registry.replace(/\/+$/, "")}/${name.startsWith("@") ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name)}/${encodeURIComponent(version)}`;
   try {
     const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) return undefined;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return undefined;
+    }
     const body = (await res.json()) as { dist?: { unpackedSize?: unknown } };
     return typeof body.dist?.unpackedSize === "number" ? body.dist.unpackedSize : undefined;
   } catch {
@@ -21,7 +24,7 @@ export async function unpackedSize(name: string, version: string, fetchImpl: Fet
  */
 export async function addSizes(changes: Change[], options: { limit?: number; concurrency?: number; fetchImpl?: Fetch; registry?: string } = {}): Promise<void> {
   const limit = options.limit ?? 150;
-  const concurrency = options.concurrency ?? 8;
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 8));
   const cache = new Map<string, Promise<number | undefined>>();
   const size = (name: string, version: string | undefined) => {
     if (version === undefined) return Promise.resolve(0);

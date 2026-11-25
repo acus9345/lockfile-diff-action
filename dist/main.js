@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { diffInstalled, directDependencies } from "./diff.js";
@@ -20,7 +21,8 @@ export async function run(env, io = { fetch, log: (l) => console.log(l) }) {
     const event = env.GITHUB_EVENT_NAME ?? "";
     const wantComment = bool(input(env, "comment"), true);
     const wantSizes = bool(input(env, "sizes"), true);
-    const maxRows = Number(input(env, "max-rows", "50")) || 50;
+    const rawMaxRows = Number(input(env, "max-rows", "50"));
+    const maxRows = Number.isFinite(rawMaxRows) && rawMaxRows > 0 ? Math.floor(rawMaxRows) : 50;
     const failOn = input(env, "fail-on")
         .split(/[\s,]+/)
         .filter(Boolean);
@@ -66,14 +68,17 @@ export async function run(env, io = { fetch, log: (l) => console.log(l) }) {
     const all = [];
     for (const f of lockfiles) {
         const kind = lockfileKind(f.filename);
-        const basePath = f.previous_filename ?? f.filename;
+        const hasMatchingPrev = f.previous_filename ? lockfileKind(f.previous_filename) === kind : true;
+        const basePath = f.previous_filename && hasMatchingPrev ? f.previous_filename : f.filename;
         const [baseText, headText] = await Promise.all([
-            f.status === "added" ? Promise.resolve("") : gh.fileAt(repo, basePath, baseSha).then((t) => t ?? ""),
+            f.status === "added" || !hasMatchingPrev ? Promise.resolve("") : gh.fileAt(repo, basePath, baseSha).then((t) => t ?? ""),
             f.status === "removed" ? Promise.resolve("") : gh.fileAt(repo, f.filename, pr.head.sha).then((t) => t ?? ""),
         ]);
-        const dir = posix.dirname(f.filename);
-        const pkgPath = dir === "." ? "package.json" : `${dir}/package.json`;
-        const [basePkg, headPkg] = await Promise.all([gh.fileAt(repo, pkgPath, baseSha), gh.fileAt(repo, pkgPath, pr.head.sha)]);
+        const baseDir = posix.dirname(basePath);
+        const basePkgPath = baseDir === "." ? "package.json" : `${baseDir}/package.json`;
+        const headDir = posix.dirname(f.filename);
+        const headPkgPath = headDir === "." ? "package.json" : `${headDir}/package.json`;
+        const [basePkg, headPkg] = await Promise.all([gh.fileAt(repo, basePkgPath, baseSha), gh.fileAt(repo, headPkgPath, pr.head.sha)]);
         const direct = new Set([...directDependencies(basePkg), ...directDependencies(headPkg)]);
         let changes;
         try {
@@ -118,7 +123,7 @@ export async function run(env, io = { fetch, log: (l) => console.log(l) }) {
     if (env.GITHUB_STEP_SUMMARY)
         appendFileSync(env.GITHUB_STEP_SUMMARY, `${body ?? "No lockfile changes in this pull request."}\n`);
     if (env.GITHUB_OUTPUT) {
-        const delimiter = `EOF_${Math.random().toString(36).slice(2)}`;
+        const delimiter = `EOF_${randomUUID()}`;
         appendFileSync(env.GITHUB_OUTPUT, [
             `changed=${all.length > 0}`,
             `added=${summary.added}`,

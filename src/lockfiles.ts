@@ -13,7 +13,7 @@ export const LOCKFILES: Record<string, LockfileKind> = {
 };
 
 export function lockfileKind(path: string): LockfileKind | undefined {
-  return LOCKFILES[path.split("/").at(-1) ?? ""];
+  return LOCKFILES[path.split(/[\\/]/).at(-1) ?? ""];
 }
 
 /** Parse a lockfile's text into the packages it installs. Empty text gives an empty map. */
@@ -79,13 +79,14 @@ function parsePnpm(text: string): Installed {
   const c = new Collector();
   let inPackages = false;
   for (const raw of text.split(/\r?\n/)) {
+    if (raw.trim() === "" || raw.startsWith("#")) continue;
     if (/^\S/.test(raw)) {
       // pnpm 9 lists versions under both `packages:` and `snapshots:`; `packages:` is enough.
-      inPackages = /^packages:\s*$/.test(raw);
+      inPackages = /^packages:\s*(?:#.*)?$/.test(raw);
       continue;
     }
     if (!inPackages) continue;
-    const m = /^ {2}(['"]?)(.+?)\1:\s*$/.exec(raw);
+    const m = /^ {2}(['"]?)(.+?)\1:(?:\s*$|\s+#.*$)/.exec(raw);
     if (!m) continue;
     const parsed = splitPnpmKey(m[2]!.replace(/\(.*$/, "")); // drop `(peer@x)` suffixes
     // pnpm 6 appended peers with `_`: 1.0.0_react@18.2.0
@@ -97,11 +98,13 @@ function parsePnpm(text: string): Installed {
 /** `/lodash@4.17.21`, `lodash@4.17.21`, `/@scope/pkg@1.0.0`, `/lodash/4.17.21` (pnpm 5). */
 function splitPnpmKey(key: string): { name: string; version: string } | undefined {
   const k = key.replace(/^\//, "");
-  // A name has an @ only at the start (scopes), so the first later @ starts the version.
-  const at = k.indexOf("@", 1);
-  if (at > 0) return { name: k.slice(0, at), version: k.slice(at + 1) };
-  const slash = k.lastIndexOf("/");
-  if (slash > 0) return { name: k.slice(0, slash), version: k.slice(slash + 1) };
+  // Skip `@scope/` when scoped so the separator between package name and version comes first.
+  const start = k.startsWith("@") ? k.indexOf("/") + 1 : 0;
+  if (k.startsWith("@") && start === 0) return undefined;
+  const at = k.indexOf("@", start);
+  const slash = k.indexOf("/", start);
+  const sep = at !== -1 && (slash === -1 || at < slash) ? at : slash;
+  if (sep > 0) return { name: k.slice(0, sep), version: k.slice(sep + 1) };
   return undefined;
 }
 
@@ -131,9 +134,53 @@ function parseYarn(text: string): Installed {
   return c.done();
 }
 
+/** Strip JSONC comments and trailing commas outside string literals. */
+function stripJsonc(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < text.length) out += text[++i]!;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length) {
+        if (/\s/.test(text[j]!)) j++;
+        else if (text[j] === "/" && text[j + 1] === "/") {
+          j += 2;
+          while (j < text.length && text[j] !== "\n") j++;
+        } else if (text[j] === "/" && text[j + 1] === "*") {
+          j += 2;
+          while (j < text.length && !(text[j] === "*" && text[j + 1] === "/")) j++;
+          j += 2;
+        } else break;
+      }
+      if (text[j] !== "}" && text[j] !== "]") out += ch;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function parseBun(text: string): Installed {
-  // bun.lock is JSON with trailing commas.
-  const json = JSON.parse(text.replace(/,(\s*[}\]])/g, "$1")) as { packages?: Record<string, unknown[]> };
+  // bun.lock is JSONC (comments and trailing commas).
+  const json = JSON.parse(stripJsonc(text)) as { packages?: Record<string, unknown[]> };
   const c = new Collector();
   for (const value of Object.values(json.packages ?? {})) {
     const spec = Array.isArray(value) ? value[0] : undefined;
@@ -156,7 +203,24 @@ export function compareVersions(a: string, b: string): number {
   if (pa.pre === pb.pre) return 0;
   if (pa.pre === "") return 1;
   if (pb.pre === "") return -1;
-  return pa.pre.localeCompare(pb.pre, undefined, { numeric: true });
+  return comparePrerelease(pa.pre, pb.pre);
+}
+
+function comparePrerelease(a: string, b: string): number {
+  const pa = a.split(".");
+  const pb = b.split(".");
+  const len = Math.min(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i]!;
+    const y = pb[i]!;
+    if (x === y) continue;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) return Number(x) - Number(y);
+    if (xNum !== yNum) return xNum ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return pa.length - pb.length;
 }
 
 export function parseVersion(v: string): { nums: [number, number, number]; pre: string } | undefined {
