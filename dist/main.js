@@ -4,10 +4,12 @@ import { posix } from "node:path";
 import { diffInstalled, directDependencies } from "./diff.js";
 import { GitHub, GitHubError } from "./github.js";
 import { lockfileKind, parseLockfile } from "./lockfiles.js";
-import { FOOTER, renderLockfile, summarize } from "./render.js";
+import { FOOTER, marker, renderLockfile, summarize } from "./render.js";
 import { addSizes } from "./sizes.js";
 /** Marks the single comment this action keeps up to date on a pull request. */
 export const COMMENT_MARKER = "<!-- lockfile-diff-action -->";
+/** GitHub refuses comments longer than this many characters. */
+const MAX_COMMENT = 65_536;
 const FAIL_KINDS = ["major", "downgrade", "added", "removed"];
 /** Read an action input the way the runner passes it: `INPUT_<NAME>` with spaces as underscores. */
 export function input(env, name, fallback = "") {
@@ -86,24 +88,32 @@ export async function run(env, io = { fetch, log: (l) => console.log(l) }) {
         }
         catch (error) {
             io.log(`::warning::Could not parse ${f.filename}: ${error.message}`);
+            sections.push(() => `${marker(f.filename)}\n### 📦 Dependency changes in \`${f.filename}\`\n\nThis lockfile could not be read, so its changes are not listed.`);
             continue;
         }
         if (wantSizes && changes.length > 0)
             await addSizes(changes, { fetchImpl: io.fetch });
-        sections.push(renderLockfile(f.filename, changes, { maxRows }));
+        sections.push((rows) => renderLockfile(f.filename, changes, { maxRows: rows }));
         all.push(...changes);
         io.log(`${f.filename}: ${changes.length} package ${changes.length === 1 ? "change" : "changes"}`);
     }
-    const body = sections.length > 0 ? `${COMMENT_MARKER}\n${sections.join("\n\n")}\n\n${FOOTER}` : undefined;
+    const render = (rows) => `${COMMENT_MARKER}\n${sections.map((s) => s(rows)).join("\n\n")}\n\n${FOOTER}`;
+    const body = sections.length > 0 ? render(maxRows) : undefined;
     if (wantComment) {
         try {
             const comments = await gh.paginate(`/repos/${repo}/issues/${pr.number}/comments`);
-            const existing = comments.find((c) => c.body?.includes(COMMENT_MARKER));
+            const existing = comments.find((c) => c.body?.startsWith(COMMENT_MARKER));
             if (body !== undefined) {
+                let comment = body;
+                for (let rows = Math.floor(maxRows / 2); comment.length > MAX_COMMENT && rows > 0; rows = Math.floor(rows / 2))
+                    comment = render(rows);
+                if (comment.length > MAX_COMMENT) {
+                    comment = `${COMMENT_MARKER}\n### 📦 Dependency changes\n\nThe changes in ${lockfiles.length} ${lockfiles.length === 1 ? "lockfile" : "lockfiles"} are too long for a comment. They are in the job summary of this workflow run.\n\n${FOOTER}`;
+                }
                 if (existing)
-                    await gh.json("PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body });
+                    await gh.json("PATCH", `/repos/${repo}/issues/comments/${existing.id}`, { body: comment });
                 else
-                    await gh.json("POST", `/repos/${repo}/issues/${pr.number}/comments`, { body });
+                    await gh.json("POST", `/repos/${repo}/issues/${pr.number}/comments`, { body: comment });
             }
             else if (existing) {
                 await gh.json("PATCH", `/repos/${repo}/issues/comments/${existing.id}`, {

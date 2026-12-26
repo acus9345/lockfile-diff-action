@@ -65,6 +65,22 @@ describe("parseLockfile", () => {
     });
   });
 
+  it("reads Yarn Berry entries with a key over 1024 characters", () => {
+    const text = [
+      "__metadata:",
+      "  version: 8",
+      "",
+      `? "@types/node@npm:*, ${Array.from({ length: 80 }, (_, i) => `@types/node@npm:^18.0.${i}`).join(", ")}"`,
+      ":",
+      "  version: 18.19.0",
+      '  resolution: "@types/node@npm:18.19.0"',
+      "",
+      '"ms@npm:^2.1.1":',
+      "  version: 2.1.3",
+    ].join("\n");
+    assert.deepEqual(Object.fromEntries(parseLockfile("yarn", text)), { "@types/node": ["18.19.0"], ms: ["2.1.3"] });
+  });
+
   it("reads bun.lock with JSONC comments and comma-brace strings", () => {
     const text = [
       "{",
@@ -213,6 +229,33 @@ describe("run", () => {
     assert.equal(await run(env().env, { fetch: gh.fetchImpl, log: () => {} }), 0);
     assert.ok(gh.calls.some((c) => c.method === "PATCH" && c.url.endsWith("/issues/comments/99")));
     assert.ok(!gh.calls.some((c) => c.method === "POST"));
+  });
+
+  it("doesn't edit comments that only quote its own", async () => {
+    const gh = github(files, [{ id: 98, body: `> ${COMMENT_MARKER}\n\nWhy is debug here?` }]);
+    assert.equal(await run(env().env, { fetch: gh.fetchImpl, log: () => {} }), 0);
+    assert.ok(!gh.calls.some((c) => c.method === "PATCH"));
+    assert.ok(gh.calls.some((c) => c.method === "POST"));
+  });
+
+  it("keeps the comment under GitHub's size limit and the job summary complete", async () => {
+    const packages = Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`node_modules/package-${i}`, { version: "1.0.0" }]));
+    const big = { ...files.headsha, "app/package-lock.json": JSON.stringify({ lockfileVersion: 3, packages }) };
+    const gh = github({ ...files, headsha: big });
+    const e = env({ "INPUT_MAX-ROWS": "1000", INPUT_SIZES: "false" });
+    assert.equal(await run(e.env, { fetch: gh.fetchImpl, log: () => {} }), 0);
+    const { body } = gh.calls.find((c) => c.method === "POST")!.body as { body: string };
+    assert.ok(body.length <= 65_536, String(body.length));
+    assert.match(body, /900 added[\s\S]*…and \d+ more\./);
+    assert.match(readFileSync(e.summary, "utf8"), /package-899/);
+  });
+
+  it("says so when a lockfile can't be read", async () => {
+    const broken = { ...files, headsha: { ...files.headsha, "app/package-lock.json": "<<<<<<< HEAD" } };
+    const gh = github(broken, [{ id: 99, body: `${COMMENT_MARKER}\nold` }]);
+    assert.equal(await run(env().env, { fetch: gh.fetchImpl, log: () => {} }), 0);
+    const { body } = gh.calls.find((c) => c.method === "PATCH")!.body as { body: string };
+    assert.match(body, /`app\/package-lock\.json`[\s\S]*could not be read/);
   });
 
   it("fails on direct changes listed in fail-on, and skips non-PR events", async () => {

@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Large changes no longer fail the step: tables are shortened until the comment fits GitHub's 65,536 character limit. The job summary keeps all rows.
+- A lockfile that can't be parsed is named in the comment. Before, the comment could say that the pull request no longer changes any lockfile.
+- Yarn Berry packages with very many descriptors (keys over 1,024 characters) are read.
+- Comments that quote the action's comment are never edited.
+
 ## [1.0.0] - 2026-10-18
 
 ### Added

@@ -113,11 +113,13 @@ function parseYarn(text: string): Installed {
   let names: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
     if (raw.startsWith("#") || raw.trim() === "") continue;
+    // Berry writes keys over 1024 characters as `? "a@npm:^1, ..."` with a lone `:` on the next line.
+    if (raw.trimEnd() === ":") continue;
     if (/^\S/.test(raw)) {
       names = [];
       if (raw.startsWith("__metadata")) continue;
       // `"a@^1", a@^1.2:` (classic) or `"a@npm:^1, a@npm:^1.2":` (berry)
-      for (const descriptor of raw.replace(/:\s*$/, "").split(/,\s*/)) {
+      for (const descriptor of raw.replace(/^\? /, "").replace(/:\s*$/, "").split(/,\s*/)) {
         const d = descriptor.trim().replace(/^"|"$/g, "");
         if (/@(?:workspace|link|portal|patch|file):/.test(d)) continue;
         const at = d.indexOf("@", 1);
