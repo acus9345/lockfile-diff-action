@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.1] - 2026-12-27
 
 ### Fixed
 
@@ -23,4 +23,5 @@ All notable changes to this project are documented here. This project follows [S
 - Outputs (`changed`, `added`, `removed`, `updated`, `major`, `size-delta`, `markdown`) and a job summary.
 - Works without a checkout; warns instead of failing when it can't comment on fork pull requests.
 
+[1.0.1]: https://github.com/acus9345/lockfile-diff-action/releases/tag/v1.0.1
 [1.0.0]: https://github.com/acus9345/lockfile-diff-action/releases/tag/v1.0.0

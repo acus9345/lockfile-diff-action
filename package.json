@@ -1,6 +1,6 @@
 {
   "name": "lockfile-diff-action",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "GitHub Action that comments on pull requests with a readable summary of lockfile changes: packages added, removed, upgraded or downgraded, major bumps, and how much bigger installs get.",
   "keywords": [
     "github-action",
